@@ -50,13 +50,13 @@ func (pc *policyController) syncDataPolicyChanges(policy kyvernov1.PolicyInterfa
 			continue
 		}
 		if generate.GetData() != nil {
-			if ur, err = pc.buildUrForDataRuleChanges(policy, ur, rule.Name, generate.GeneratePattern, deleteDownstream, false); err != nil {
+			if ur, err = pc.buildUrForDataRuleChanges(pc.ctx, policy, ur, rule.Name, generate.GeneratePattern, deleteDownstream, false); err != nil {
 				errs = append(errs, err)
 			}
 		}
 		for _, foreach := range generate.ForEachGeneration {
 			if foreach.GetData() != nil {
-				if ur, err = pc.buildUrForDataRuleChanges(policy, ur, rule.Name, foreach.GeneratePattern, deleteDownstream, false); err != nil {
+				if ur, err = pc.buildUrForDataRuleChanges(pc.ctx, policy, ur, rule.Name, foreach.GeneratePattern, deleteDownstream, false); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -147,7 +147,7 @@ func (pc *policyController) handleGenerateForExisting(policy kyvernov1.PolicyInt
 	return multierr.Combine(errors...)
 }
 
-func (pc *policyController) createURForDownstreamDeletion(policy kyvernov1.PolicyInterface) error {
+func (pc *policyController) createURForDownstreamDeletion(ctx context.Context, policy kyvernov1.PolicyInterface) error {
 	var errs []error
 	var err error
 	rules := autogen.Default.ComputeRules(policy, "")
@@ -164,7 +164,7 @@ func (pc *policyController) createURForDownstreamDeletion(policy kyvernov1.Polic
 		sync, orphanDownstreamOnPolicyDelete := r.GetSyncAndOrphanDownstream()
 		if generate.GetData() != nil {
 			if sync && (generate.GetType() == kyvernov1.Data) && !orphanDownstreamOnPolicyDelete {
-				if ur, err = pc.buildUrForDataRuleChanges(policy, ur, r.Name, r.Generation.GeneratePattern, true, true); err != nil {
+				if ur, err = pc.buildUrForDataRuleChanges(ctx, policy, ur, r.Name, r.Generation.GeneratePattern, true, true); err != nil {
 					errs = append(errs, err)
 				}
 			}
@@ -173,7 +173,7 @@ func (pc *policyController) createURForDownstreamDeletion(policy kyvernov1.Polic
 		for _, foreach := range generate.ForEachGeneration {
 			if foreach.GetData() != nil {
 				if sync && (foreach.GetType() == kyvernov1.Data) && !orphanDownstreamOnPolicyDelete {
-					if ur, err = pc.buildUrForDataRuleChanges(policy, ur, r.Name, foreach.GeneratePattern, true, true); err != nil {
+					if ur, err = pc.buildUrForDataRuleChanges(ctx, policy, ur, r.Name, foreach.GeneratePattern, true, true); err != nil {
 						errs = append(errs, err)
 					}
 				}
@@ -186,7 +186,7 @@ func (pc *policyController) createURForDownstreamDeletion(policy kyvernov1.Polic
 	}
 
 	pc.log.V(4).WithName("createURForDownstreamDeletion").Info("creating new UR for generate")
-	created, err := pc.urGenerator.Generate(context.TODO(), pc.kyvernoClient, ur, pc.log)
+	created, err := pc.urGenerator.Generate(ctx, pc.kyvernoClient, ur, pc.log)
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -194,7 +194,7 @@ func (pc *policyController) createURForDownstreamDeletion(policy kyvernov1.Polic
 		updated := created.DeepCopy()
 		updated.Status.State = kyvernov2.Pending
 		updated.Status.GeneratedResources = ur.Status.GeneratedResources
-		_, err = pc.kyvernoClient.KyvernoV2().UpdateRequests(config.KyvernoNamespace()).UpdateStatus(context.TODO(), updated, metav1.UpdateOptions{})
+		_, err = pc.kyvernoClient.KyvernoV2().UpdateRequests(config.KyvernoNamespace()).UpdateStatus(ctx, updated, metav1.UpdateOptions{})
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -202,7 +202,7 @@ func (pc *policyController) createURForDownstreamDeletion(policy kyvernov1.Polic
 	return multierr.Combine(errs...)
 }
 
-func (pc *policyController) buildUrForDataRuleChanges(policy kyvernov1.PolicyInterface, ur *kyvernov2.UpdateRequest, ruleName string, pattern kyvernov1.GeneratePattern, deleteDownstream, policyDeletion bool) (*kyvernov2.UpdateRequest, error) {
+func (pc *policyController) buildUrForDataRuleChanges(ctx context.Context, policy kyvernov1.PolicyInterface, ur *kyvernov2.UpdateRequest, ruleName string, pattern kyvernov1.GeneratePattern, deleteDownstream, policyDeletion bool) (*kyvernov2.UpdateRequest, error) {
 	labels := map[string]string{
 		common.GeneratePolicyLabel:          policy.GetName(),
 		common.GeneratePolicyNamespaceLabel: policy.GetNamespace(),
@@ -210,7 +210,7 @@ func (pc *policyController) buildUrForDataRuleChanges(policy kyvernov1.PolicyInt
 		kyverno.LabelAppManagedBy:           kyverno.ValueKyvernoApp,
 	}
 
-	downstreams, err := common.FindDownstream(pc.client, pattern.GetAPIVersion(), pattern.GetKind(), labels)
+	downstreams, err := pc.client.ListResource(ctx, pattern.GetAPIVersion(), pattern.GetKind(), "", &metav1.LabelSelector{MatchLabels: labels})
 	if err != nil {
 		return ur, err
 	}
@@ -232,10 +232,10 @@ func (pc *policyController) buildUrForDataRuleChanges(policy kyvernov1.PolicyInt
 	return ur, nil
 }
 
-func (pc *policyController) unlabelDownstream(selector updatedResource) {
+func (pc *policyController) unlabelDownstream(ctx context.Context, selector updatedResource) {
 	for _, ruleSelector := range selector.ruleResources {
 		for _, kind := range ruleSelector.kinds {
-			updated, err := pc.client.ListResource(context.TODO(), "", kind, "", &metav1.LabelSelector{
+			updated, err := pc.client.ListResource(ctx, "", kind, "", &metav1.LabelSelector{
 				MatchLabels: map[string]string{
 					common.GeneratePolicyLabel:          selector.policy,
 					common.GeneratePolicyNamespaceLabel: selector.policyNamespace,
@@ -254,7 +254,7 @@ func (pc *policyController) unlabelDownstream(selector updatedResource) {
 				delete(labels, common.GeneratePolicyNamespaceLabel)
 				delete(labels, common.GenerateRuleLabel)
 				obj.SetLabels(labels)
-				_, err = pc.client.UpdateResource(context.TODO(), obj.GetAPIVersion(), obj.GetKind(), obj.GetNamespace(), &obj, false)
+				_, err = pc.client.UpdateResource(ctx, obj.GetAPIVersion(), obj.GetKind(), obj.GetNamespace(), &obj, false)
 				if err != nil {
 					utilruntime.HandleError(fmt.Errorf("failed to un-label old targets %s/%s/%s/%s: %v", obj.GetAPIVersion(), obj.GetKind(), obj.GetNamespace(), obj.GetName(), err))
 					continue

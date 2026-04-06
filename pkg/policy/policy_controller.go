@@ -63,6 +63,7 @@ type policyController struct {
 	client        dclient.Interface
 	kyvernoClient versioned.Interface
 	engine        engineapi.Engine
+	ctx           context.Context
 
 	pInformer    kyvernov1informers.ClusterPolicyInformer
 	npInformer   kyvernov1informers.PolicyInformer
@@ -144,6 +145,7 @@ func NewPolicyController(
 		client:        client,
 		kyvernoClient: kyvernoClient,
 		engine:        engine,
+		ctx:           context.TODO(),
 		pInformer:     pInformer,
 		npInformer:    npInformer,
 		gpolInformer:  gpolInformer,
@@ -234,12 +236,12 @@ func (pc *policyController) updatePolicy(old, new interface{}) {
 		}
 
 		if deleted, ok, selector := ruleChange(oldkpol, newkpol); ok {
-			err := pc.createURForDownstreamDeletion(deleted)
+			err := pc.createURForDownstreamDeletion(pc.ctx, deleted)
 			if err != nil {
 				utilruntime.HandleError(fmt.Errorf("failed to create UR on rule deletion, clean up downstream resource may be failed: %v", err))
 			}
 		} else {
-			pc.unlabelDownstream(selector)
+			pc.unlabelDownstream(pc.ctx, selector)
 		}
 	}
 
@@ -267,14 +269,14 @@ func (pc *policyController) deletePolicy(obj interface{}) {
 	switch kubeutils.GetObjectWithTombstone(obj).(type) {
 	case *kyvernov1.ClusterPolicy:
 		cpol := kubeutils.GetObjectWithTombstone(obj).(*kyvernov1.ClusterPolicy)
-		err := pc.createURForDownstreamDeletion(cpol)
+		err := pc.createURForDownstreamDeletion(pc.ctx, cpol)
 		if err != nil {
 			utilruntime.HandleError(fmt.Errorf("failed to create UR on policy deletion, clean up downstream resource may be failed: %v", err))
 		}
 		p = engineapi.NewKyvernoPolicy(cpol)
 	case *kyvernov1.Policy:
 		pol := kubeutils.GetObjectWithTombstone(obj).(*kyvernov1.Policy)
-		err := pc.createURForDownstreamDeletion(pol)
+		err := pc.createURForDownstreamDeletion(pc.ctx, pol)
 		if err != nil {
 			utilruntime.HandleError(fmt.Errorf("failed to create UR on policy deletion, clean up downstream resource may be failed: %v", err))
 		}
@@ -312,6 +314,7 @@ func (pc *policyController) enqueuePolicy(policy engineapi.GenericPolicy) {
 // Run begins watching and syncing.
 func (pc *policyController) Run(ctx context.Context, workers int) {
 	logger := pc.log
+	pc.ctx = ctx
 
 	defer utilruntime.HandleCrash()
 	defer pc.queue.ShutDown()
